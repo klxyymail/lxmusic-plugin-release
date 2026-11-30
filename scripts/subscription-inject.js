@@ -144,12 +144,60 @@ Us.mount("#app");
       return r.text();
     });
   }
+  // 用 <script src> 绕过 CORS 加载远程脚本（script 标签不受同源策略限制）。
+  // 聚合脚本会 new Function(...) 执行每个子源；我们临时 hook Function 捕获
+  // 这些子源码，并伪装 lx 环境让脚本走完循环。拿到源码后即可拆成独立脚本。
+  function loadScriptCapture(u){
+    return new Promise(function(resolve,reject){
+      var S=window.Function, captured=[], done=false;
+      var fakeEnv={
+        EVENT_NAMES:{inited:'inited',request:'request',updateAlert:'updateAlert'},
+        version:'1', env:{}, currentScriptInfo:{name:'',rawScript:'',version:''},
+        utils:{}, on:function(){}, send:function(){}, request:function(){},
+        _dispatch:function(){}
+      };
+      var prevLx=globalThis.lx;
+      function cleanup(){
+        try{ window.Function=S; }catch(e){}
+        try{ if(prevLx===undefined) delete globalThis.lx; else globalThis.lx=prevLx; }catch(e){}
+      }
+      var timer=setTimeout(function(){ if(done)return; done=true; cleanup(); reject(new Error("脚本加载超时")); },15000);
+      try{ globalThis.lx=fakeEnv; }catch(e){}
+      try{
+        window.Function=function(){
+          var args=Array.prototype.slice.call(arguments);
+          var body=args[args.length-1];
+          if(typeof body==='string') captured.push(body);
+          return function(){}; // 空实现，阻止子源真的执行
+        };
+        window.Function.prototype=S.prototype;
+      }catch(e){}
+      var tag=document.createElement('script');
+      tag.src=u; tag.async=true;
+      tag.onload=function(){ if(done)return; done=true; clearTimeout(timer); cleanup(); resolve(captured); };
+      tag.onerror=function(){ if(done)return; done=true; clearTimeout(timer); cleanup(); reject(new Error("脚本加载失败(CORS/网络)")); };
+      (document.head||document.body).appendChild(tag);
+    });
+  }
   function importJsAuto(u){
-    // 空壳版：只下载用户填的订阅地址内容并拆分，绝不内置任何音源
+    // 空壳版：内容完全来自用户填的地址，绝不内置任何音源
     return fetchText(u).then(function(text){
       var parts=splitAggregate(text);
       if(parts.length>1){ return uploadScripts(parts); }
       return apiJson(API+"/sources/import-url",{method:"POST",body:JSON.stringify({url:u})});
+    }).catch(function(err){
+      // fetch 被 CORS 拦时，改用 <script> 标签加载 + hook Function 捕获子源
+      return loadScriptCapture(u).then(function(bodies){
+        var parts=[];
+        bodies.forEach(function(body,i){
+          if(!body || body.length<50) return;
+          var nm=(body.match(/@name\s+([^\n\r*]+)/)||[])[1];
+          var fn=nm ? (nm.trim().replace(/[^\w\u4e00-\u9fa5-]/g,'_')+'.js') : ('source'+i+'.js');
+          parts.push({filename:fn, content:body});
+        });
+        if(!parts.length) throw new Error("未捕获到子源");
+        return uploadScripts(parts);
+      });
     });
   }
   function isZip(u){ return /\.zip(\?|$)/i.test(u||""); }
