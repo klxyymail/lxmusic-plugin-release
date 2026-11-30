@@ -28,12 +28,14 @@ jobs:
       - name: 读取当前定制版基准
         id: base
         run: |
-          # 记录上次构建对应的上游版本（存在 .upstream-version 文件）
-          if [ -f .upstream-version ]; then
-            echo "old=$(cat .upstream-version)" >> $GITHUB_OUTPUT
+          # 记录上次已构建的定制版号（存在 .built-version 文件）
+          if [ -f .built-version ]; then
+            echo "old=$(cat .built-version)" >> $GITHUB_OUTPUT
           else
             echo "old=" >> $GITHUB_OUTPUT
           fi
+          # 定制版构建号（改功能时 bump 此文件，触发重建并让宿主检测到新版本）
+          echo "build=$(cat .build-number 2>/dev/null || echo 1)" >> $GITHUB_OUTPUT
 
       - name: 获取上游最新 release
         id: up
@@ -43,18 +45,21 @@ jobs:
           TAG=$(gh api repos/$UPSTREAM/releases/latest --jq .tag_name)
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "上游最新版本: $TAG"
+          BUILD="${{ steps.base.outputs.build }}"
+          echo "custom=${TAG}-sub${BUILD}" >> $GITHUB_OUTPUT
+          echo "期望定制版号: ${TAG}-sub${BUILD}"
 
       - name: 判断是否需要重建
         id: check
         run: |
           OLD="${{ steps.base.outputs.old }}"
-          NEW="${{ steps.up.outputs.tag }}"
+          NEW="${{ steps.up.outputs.custom }}"
           if [ "$OLD" = "$NEW" ]; then
             echo "need=false" >> $GITHUB_OUTPUT
-            echo "上游无更新，跳过 ($NEW)"
+            echo "定制版已是最新，跳过 ($NEW)"
           else
             echo "need=true" >> $GITHUB_OUTPUT
-            echo "检测到上游更新: $OLD -> $NEW"
+            echo "需要重建: $OLD -> $NEW"
           fi
 
       - name: 同步上游仓库文件
@@ -95,8 +100,7 @@ jobs:
           grep -o 'app.bundle[^"]*\.js' static/index.html
           # 关键：改写 zip 内 plugin.json 的 version/updateUrl/download_url，
           # 让宿主「检测更新」指向本 fork 而不是失效的上游地址。
-          TAG="${{ steps.up.outputs.tag }}"
-          CUSTOM="$TAG-sub"
+          CUSTOM="${{ steps.up.outputs.custom }}"
           node - "$CUSTOM" <<'NODE'
           const fs=require('fs');
           const ver=process.argv[2];
@@ -118,13 +122,11 @@ jobs:
       - name: 生成 fork 的 plugin.json
         if: steps.check.outputs.need == 'true'
         run: |
-          TAG="${{ steps.up.outputs.tag }}"
-          node - "$TAG" <<'NODE'
+          node - "${{ steps.up.outputs.custom }}" <<'NODE'
           const fs=require('fs');
-          const tag=process.argv[2];
+          const customVer=process.argv[2];
           // 用上游 plugin.json 为基础（含最新 hash/版本），改写指向 fork 的自定义版本
           const pj=JSON.parse(fs.readFileSync('upstream-plugin.json','utf8'));
-          const customVer = tag + '-sub';   // 定制版号，避免与上游冲突
           pj.version = customVer;
           pj.description = (pj.description||'') + '（订阅增强版：支持聚合音源地址定时自动更新）';
           pj.updateUrl = `https://raw.githubusercontent.com/${process.env.FORK}/main/plugin.json`;
@@ -145,14 +147,14 @@ jobs:
           r.plugins=[`https://raw.githubusercontent.com/${process.env.FORK}/main/plugin.json`];
           fs.writeFileSync('registry.json',JSON.stringify(r,null,2)+'\n');
           NODE
-          echo "${{ steps.up.outputs.tag }}" > .upstream-version
+          echo "${{ steps.up.outputs.custom }}" > .built-version
 
       - name: 提交同步的文件
         if: steps.check.outputs.need == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add plugin.json registry.json .upstream-version
+          git add plugin.json registry.json .built-version
           git commit -m "chore: 同步上游 ${{ steps.up.outputs.tag }} 并生成订阅增强版" || echo "无改动"
           git push origin main
 
@@ -161,8 +163,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.up.outputs.tag }}"
-          CUSTOM="$TAG-sub"
+          CUSTOM="${{ steps.up.outputs.custom }}"
           # 资产名必须与 plugin.json 的 download_url 一致
           cp build/custom.zip build/lxmusic.jsplugin.zip
           if gh release view "$CUSTOM" --repo "$FORK" >/dev/null 2>&1; then
@@ -171,6 +172,6 @@ jobs:
           else
             gh release create "$CUSTOM" build/lxmusic.jsplugin.zip \
               --repo "$FORK" --title "$CUSTOM 订阅增强版" \
-              --notes "基于上游 $TAG 自动构建。新增：填写聚合音源订阅地址后定时自动更新（后端自动覆盖同名源）。"
+              --notes "订阅增强版：填写聚合音源订阅地址后定时自动更新，聚合脚本自动展开全部音源，集成到设置页。"
           fi
           echo "已发布 $CUSTOM"
