@@ -1,0 +1,146 @@
+name: 同步上游并生成订阅增强版
+
+# 每次上游有更新时，自动同步 + 注入「音源订阅自动更新」功能 + 重新打包发布。
+# 也支持手动触发。
+
+on:
+  schedule:
+    - cron: '0 6 * * *'   # 每天 14:00 北京时间检查一次
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: fly818/lxmusic-plugin-release
+  FORK: klxyymail/lxmusic-plugin-release
+
+jobs:
+  sync-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出 fork
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 读取当前定制版基准
+        id: base
+        run: |
+          # 记录上次构建对应的上游版本（存在 .upstream-version 文件）
+          if [ -f .upstream-version ]; then
+            echo "old=$(cat .upstream-version)" >> $GITHUB_OUTPUT
+          else
+            echo "old=" >> $GITHUB_OUTPUT
+          fi
+
+      - name: 获取上游最新 release
+        id: up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(gh api repos/$UPSTREAM/releases/latest --jq .tag_name)
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "上游最新版本: $TAG"
+
+      - name: 判断是否需要重建
+        id: check
+        run: |
+          OLD="${{ steps.base.outputs.old }}"
+          NEW="${{ steps.up.outputs.tag }}"
+          if [ "$OLD" = "$NEW" ]; then
+            echo "need=false" >> $GITHUB_OUTPUT
+            echo "上游无更新，跳过 ($NEW)"
+          else
+            echo "need=true" >> $GITHUB_OUTPUT
+            echo "检测到上游更新: $OLD -> $NEW"
+          fi
+
+      - name: 同步上游仓库文件
+        if: steps.check.outputs.need == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 同步上游 plugin.json / registry.json（发布清单），但随后会改写指向 fork
+          gh api repos/$UPSTREAM/contents/plugin.json --jq .content | base64 -d > upstream-plugin.json
+          gh api repos/$UPSTREAM/contents/registry.json --jq .content | base64 -d > registry.json
+
+      - name: 下载上游 release 包
+        if: steps.check.outputs.need == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.up.outputs.tag }}"
+          gh release download "$TAG" --repo "$UPSTREAM" --pattern '*.jsplugin.zip' --dir build --clobber
+          ls -la build/
+
+      - name: 解压并注入订阅功能
+        if: steps.check.outputs.need == 'true'
+        run: |
+          cd build
+          unzip -o *.jsplugin.zip -d unpacked
+          cd unpacked
+          BUNDLE=$(find static/js -name "app.bundle.*.js" | head -1)
+          if [ -z "$BUNDLE" ]; then echo "找不到前端 bundle"; exit 1; fi
+          node "$GITHUB_WORKSPACE/scripts/subscription-inject.js" "$BUNDLE"
+          node "$GITHUB_WORKSPACE/scripts/repack.js" .
+          cd ..
+          # 重新打包为定制版 zip
+          rm -f custom.zip
+          (cd unpacked && zip -r -q ../custom.zip main.jsc plugin.json static)
+          ls -la custom.zip
+
+      - name: 生成 fork 的 plugin.json
+        if: steps.check.outputs.need == 'true'
+        run: |
+          TAG="${{ steps.up.outputs.tag }}"
+          node - "$TAG" <<'NODE'
+          const fs=require('fs');
+          const tag=process.argv[2];
+          // 用上游 plugin.json 为基础（含最新 hash/版本），改写指向 fork 的自定义版本
+          const pj=JSON.parse(fs.readFileSync('upstream-plugin.json','utf8'));
+          const customVer = tag + '-sub';   // 定制版号，避免与上游冲突
+          pj.version = customVer;
+          pj.description = (pj.description||'') + '（订阅增强版：支持聚合音源地址定时自动更新）';
+          pj.updateUrl = `https://raw.githubusercontent.com/${process.env.FORK}/main/plugin.json`;
+          pj.download_url = `https://github.com/${process.env.FORK}/releases/download/${customVer}/lxmusic.jsplugin.zip`;
+          // hash 用注入后重算的结果
+          const built=JSON.parse(fs.readFileSync('build/unpacked/plugin.json','utf8'));
+          pj.entryHash=built.entryHash;
+          pj.zipHash=built.zipHash;
+          pj.main=built.main;
+          pj.icon=built.icon;
+          fs.writeFileSync('plugin.json',JSON.stringify(pj,null,2)+'\n');
+          console.log('定制版 plugin.json 已生成, version='+customVer);
+          NODE
+          # registry.json 指向 fork 自己的 plugin.json
+          node - <<'NODE'
+          const fs=require('fs');
+          let r=JSON.parse(fs.readFileSync('registry.json','utf8'));
+          r.plugins=[`https://raw.githubusercontent.com/${process.env.FORK}/main/plugin.json`];
+          fs.writeFileSync('registry.json',JSON.stringify(r,null,2)+'\n');
+          NODE
+          echo "${{ steps.up.outputs.tag }}" > .upstream-version
+
+      - name: 提交同步的文件
+        if: steps.check.outputs.need == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugin.json registry.json .upstream-version
+          git commit -m "chore: 同步上游 ${{ steps.up.outputs.tag }} 并生成订阅增强版" || echo "无改动"
+          git push origin main
+
+      - name: 发布定制版 release
+        if: steps.check.outputs.need == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.up.outputs.tag }}"
+          CUSTOM="$TAG-sub"
+          gh release create "$CUSTOM" build/custom.zip#lxmusic.jsplugin.zip \
+            --repo "$FORK" --title "$CUSTOM 订阅增强版" \
+            --notes "基于上游 $TAG 自动构建。新增：填写聚合音源订阅地址后定时自动更新（后端自动覆盖同名源）。" || \
+          gh release upload "$CUSTOM" build/custom.zip#lxmusic.jsplugin.zip --repo "$FORK" --clobber
+          echo "已发布 $CUSTOM"
