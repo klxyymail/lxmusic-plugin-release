@@ -137,43 +137,15 @@ Us.mount("#app");
     }
     return next();
   }
-  // 内置音源的同源候选路径（宿主注入了 <base>，相对路径最稳）
-  var LOCAL_SOURCES = [
-    "static/source/aggregate.js",
-    "/api/v1/jsplugin/lxmusicplus/static/source/aggregate.js",
-    "./static/source/aggregate.js"
-  ];
-  function fetchLocal(){
-    var i=0;
-    function next(){
-      if(i>=LOCAL_SOURCES.length) return Promise.reject(new Error("内置源读取失败"));
-      var p=LOCAL_SOURCES[i++];
-      return fetch(p).then(function(r){
-        if(!r.ok) throw new Error("HTTP "+r.status);
-        return r.text();
-      }).catch(next);
-    }
-    return next();
-  }
   function fetchText(u){
-    // 先试用户填的地址；失败则回退到插件内置的同源副本（不受网络/CORS影响）
+    // 空壳版：只下载用户填的订阅地址（不内置、不回退任何本地音源）
     return fetch(u).then(function(r){
       if(!r.ok) throw new Error("HTTP "+r.status);
       return r.text();
-    }).catch(fetchLocal);
+    });
   }
   function importJsAuto(u){
-    // 优先用构建时内嵌的 19 个子源（零 fetch，彻底绕开网络/CORS失败）
-    var builtin = null;
-    try { builtin = window.__LXM_BUILTIN_PARTS__; } catch(e){}
-    if(builtin && builtin.length>1){
-      return uploadScripts(builtin).then(function(r){
-        // 若用户填的是自定义地址且内置源可用，标记来源
-        if(r && r.code===0){ r.count=builtin.length; r.msg="成功(内置聚合源 "+builtin.length+" 条)"; }
-        return r;
-      });
-    }
-    // 无内嵌源时：下载文本拆分
+    // 空壳版：只下载用户填的订阅地址内容并拆分，绝不内置任何音源
     return fetchText(u).then(function(text){
       var parts=splitAggregate(text);
       if(parts.length>1){ return uploadScripts(parts); }

@@ -85,15 +85,7 @@ jobs:
         run: |
           cd build
           unzip -o *.jsplugin.zip -d unpacked
-          # 内置一份聚合音源到插件静态目录：前端 fetch 外部URL常因网络/CORS失败，
-          # 失败时回退读取这个同源副本，保证订阅展开一定能工作。
-          mkdir -p unpacked/static/source
-          curl -fsSL "https://raw.githubusercontent.com/klxyymail/lx-music-source/main/aggregate.js" \
-            -o unpacked/static/source/aggregate.js || echo "WARN: 内置音源下载失败"
-          # 生成内嵌音源脚本：构建时把聚合源拆成19个子源写成 JS 常量，
-          # 前端直接读取，完全不依赖 fetch（彻底绕开网络/CORS失败）。
-          node "$GITHUB_WORKSPACE/scripts/make-builtin.js" \
-            unpacked/static/source/aggregate.js unpacked/static/js/builtin.js
+          # 空壳版：不内置任何音源。订阅源完全由用户在设置页填地址提供。
           cd unpacked
           BUNDLE=$(find static/js -name "app.bundle.*.js" | head -1)
           if [ -z "$BUNDLE" ]; then echo "找不到前端 bundle"; exit 1; fi
@@ -110,8 +102,6 @@ jobs:
           NEW_NAME="${OLD_NAME%.js}-sub.js"
           mv "$BUNDLE" "static/js/$NEW_NAME"
           sed -i "s/$OLD_NAME/$NEW_NAME/g" static/index.html
-          # 在主 bundle 之前加载内嵌音源脚本（定义 window.__LXM_BUILTIN_PARTS__）
-          sed -i "s|<script src=\"static/js/$NEW_NAME\"></script>|<script src=\"static/js/builtin.js\"></script><script src=\"static/js/$NEW_NAME\"></script>|" static/index.html
           echo "index.html script 标签:"
           grep -o '<script src="static/js/[^"]*"></script>' static/index.html
           # 关键：改写 zip 内 plugin.json 的 version/updateUrl/download_url，
