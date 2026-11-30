@@ -137,18 +137,30 @@ Us.mount("#app");
     }
     return next();
   }
-  var LOCAL_SOURCE = "/api/v1/jsplugin/lxmusicplus/source/aggregate.js";
+  // 内置音源的同源候选路径（宿主注入了 <base>，相对路径最稳）
+  var LOCAL_SOURCES = [
+    "static/source/aggregate.js",
+    "/api/v1/jsplugin/lxmusicplus/static/source/aggregate.js",
+    "./static/source/aggregate.js"
+  ];
+  function fetchLocal(){
+    var i=0;
+    function next(){
+      if(i>=LOCAL_SOURCES.length) return Promise.reject(new Error("内置源读取失败"));
+      var p=LOCAL_SOURCES[i++];
+      return fetch(p).then(function(r){
+        if(!r.ok) throw new Error("HTTP "+r.status);
+        return r.text();
+      }).catch(next);
+    }
+    return next();
+  }
   function fetchText(u){
     // 先试用户填的地址；失败则回退到插件内置的同源副本（不受网络/CORS影响）
     return fetch(u).then(function(r){
       if(!r.ok) throw new Error("HTTP "+r.status);
       return r.text();
-    }).catch(function(){
-      return fetch(LOCAL_SOURCE).then(function(r){
-        if(!r.ok) throw new Error("内置源读取失败");
-        return r.text();
-      });
-    });
+    }).catch(fetchLocal);
   }
   function importJsAuto(u){
     // 单个 .js：下载文本，若是聚合脚本则展开成多条，否则作为单条导入
