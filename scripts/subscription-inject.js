@@ -43,14 +43,28 @@ Us.mount("#app");
   var interval = Number(cfg.interval)||DEF_INTERVAL;
   var timer = null;
 
+  function isZip(u){ return /\.zip(\?|$)/i.test(u||""); }
+  function importZip(u){
+    // 下载 zip 二进制，用 multipart 上传到 /sources/import（后端按文件名逐个导入 .js，同名覆盖）
+    return fetch(u).then(function(r){
+      if(!r.ok) throw new Error("下载 zip 失败: HTTP "+r.status);
+      return r.blob();
+    }).then(function(blob){
+      var fd=new FormData();
+      fd.append("file", blob, "sources.zip");
+      var sep = (API+"/sources/import").indexOf("?")>=0 ? "&" : "?";
+      return fetch(API+"/sources/import"+sep+"access_token="+encodeURIComponent(token()),{method:"POST",body:fd})
+        .then(function(r){return r.json();});
+    });
+  }
   function doUpdate(silent){
     if(!url){ if(!silent) toast("请先填写订阅地址"); return Promise.resolve(); }
-    return api(API+"/sources/import-url",{method:"POST",body:JSON.stringify({url:url})})
-      .then(function(r){
+    var p = isZip(url) ? importZip(url) : api(API+"/sources/import-url",{method:"POST",body:JSON.stringify({url:url})});
+    return p.then(function(r){
         var ok = r && r.code===0;
         cfg.last = Date.now(); cfg.lastOk = ok; cfg.lastMsg = ok?"成功":((r&&r.msg)||"失败");
         save(cfg); render();
-        if(!silent) toast(ok?"订阅源已更新":"更新失败: "+cfg.lastMsg);
+        if(!silent) toast(ok?(isZip(url)?"订阅源已更新(批量)":"订阅源已更新"):"更新失败: "+cfg.lastMsg);
       })
       .catch(function(e){ cfg.last=Date.now(); cfg.lastOk=false; cfg.lastMsg=String(e&&e.message||e); save(cfg); render(); if(!silent) toast("更新失败: "+cfg.lastMsg); });
   }
@@ -82,7 +96,7 @@ Us.mount("#app");
       '</div>'+
       '<div id="lxm-sub-body">'+
         '<div class="lxm-sub-status" style="color:#666;margin-bottom:6px;word-break:break-all;"></div>'+
-        '<input id="lxm-sub-url" type="text" placeholder="粘贴聚合音源订阅地址 (.js URL)" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #ccc;border-radius:6px;font-size:12px;margin-bottom:6px;" />'+
+        '<input id="lxm-sub-url" type="text" placeholder="订阅地址: 单个.js 或 批量.zip" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #ccc;border-radius:6px;font-size:12px;margin-bottom:6px;" />'+
         '<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">'+
           '<span>每</span><input id="lxm-sub-interval" type="number" min="1" style="width:56px;padding:4px 6px;border:1px solid #ccc;border-radius:6px;" /><span>分钟更新</span>'+
         '</div>'+
