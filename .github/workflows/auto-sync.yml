@@ -88,7 +88,12 @@ jobs:
           cd unpacked
           BUNDLE=$(find static/js -name "app.bundle.*.js" | head -1)
           if [ -z "$BUNDLE" ]; then echo "找不到前端 bundle"; exit 1; fi
-          # 注入订阅功能
+          # 换全新插件 ID（lxmusicplus）：软件按 ID 缓存前端资源，旧 ID 会一直
+          # 加载缓存的旧 JS（浮窗版）。新 ID = 新缓存键，强制全新加载。
+          # 同步替换 bundle 内所有 API 路径（上游原有10处 + 注入代码）。
+          sed -i 's|/api/v1/jsplugin/lxmusic/|/api/v1/jsplugin/lxmusicplus/|g' "$BUNDLE"
+          echo "API路径替换: $(grep -o 'jsplugin/lxmusicplus/api' "$BUNDLE" | wc -l) 处"
+          # 注入订阅功能（注入代码已用新 ID 路径）
           node "$GITHUB_WORKSPACE/scripts/subscription-inject.js" "$BUNDLE"
           # 关键：重命名 bundle（加 -sub 后缀）并改写 index.html 引用。
           # 文件名变了才能强制客户端缓存失效，避免加载旧的无功能 bundle。
@@ -105,10 +110,12 @@ jobs:
           const fs=require('fs');
           const ver=process.argv[2];
           const pj=JSON.parse(fs.readFileSync('plugin.json','utf8'));
+          pj.entryPath='lxmusicplus';
+          pj.name='洛雪音源 Pro';
           pj.version=ver;
-          pj.description=(pj.description||'')+'（订阅增强版：聚合音源定时自动更新）';
+          pj.description=(pj.description||'')+'（订阅增强版：19音源展开+设置页集成+定时更新）';
           pj.updateUrl=`https://raw.githubusercontent.com/${process.env.FORK}/main/plugin.json`;
-          pj.download_url=`https://github.com/${process.env.FORK}/releases/download/${ver}/lxmusic.jsplugin.zip`;
+          pj.download_url=`https://github.com/${process.env.FORK}/releases/download/${ver}/lxmusicplus.jsplugin.zip`;
           fs.writeFileSync('plugin.json',JSON.stringify(pj,null,2)+'\n');
           console.log('zip内 plugin.json 已改写: version='+ver+' updateUrl='+pj.updateUrl);
           NODE
@@ -127,10 +134,12 @@ jobs:
           const customVer=process.argv[2];
           // 用上游 plugin.json 为基础（含最新 hash/版本），改写指向 fork 的自定义版本
           const pj=JSON.parse(fs.readFileSync('upstream-plugin.json','utf8'));
+          pj.entryPath = 'lxmusicplus';
+          pj.name = '洛雪音源 Pro';
           pj.version = customVer;
-          pj.description = (pj.description||'') + '（订阅增强版：支持聚合音源地址定时自动更新）';
+          pj.description = (pj.description||'') + '（订阅增强版：19音源展开+设置页集成+定时更新）';
           pj.updateUrl = `https://raw.githubusercontent.com/${process.env.FORK}/main/plugin.json`;
-          pj.download_url = `https://github.com/${process.env.FORK}/releases/download/${customVer}/lxmusic.jsplugin.zip`;
+          pj.download_url = `https://github.com/${process.env.FORK}/releases/download/${customVer}/lxmusicplus.jsplugin.zip`;
           // hash 用注入后重算的结果
           const built=JSON.parse(fs.readFileSync('build/unpacked/plugin.json','utf8'));
           pj.entryHash=built.entryHash;
@@ -165,12 +174,12 @@ jobs:
         run: |
           CUSTOM="${{ steps.up.outputs.custom }}"
           # 资产名必须与 plugin.json 的 download_url 一致
-          cp build/custom.zip build/lxmusic.jsplugin.zip
+          cp build/custom.zip build/lxmusicplus.jsplugin.zip
           if gh release view "$CUSTOM" --repo "$FORK" >/dev/null 2>&1; then
-            gh release upload "$CUSTOM" build/lxmusic.jsplugin.zip \
+            gh release upload "$CUSTOM" build/lxmusicplus.jsplugin.zip \
               --repo "$FORK" --clobber
           else
-            gh release create "$CUSTOM" build/lxmusic.jsplugin.zip \
+            gh release create "$CUSTOM" build/lxmusicplus.jsplugin.zip \
               --repo "$FORK" --title "$CUSTOM 订阅增强版" \
               --notes "订阅增强版：填写聚合音源订阅地址后定时自动更新，聚合脚本自动展开全部音源，集成到设置页。"
           fi

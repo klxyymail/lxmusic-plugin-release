@@ -22,7 +22,7 @@ Us.mount("#app");
 /* === LXM_SOURCE_SUBSCRIPTION_INJECTED 音源订阅自动更新 === */
 (function(){
   var KEY = "lxm_source_subscription";
-  var API = "/api/v1/jsplugin/lxmusic/api";
+  var API = "/api/v1/jsplugin/lxmusicplus/api";
   var DEF_INTERVAL = 30;
   function token(){
     try { var r=localStorage.getItem("songloft-auth"); if(r){var t=JSON.parse(r).accessToken||""; if(t)return t;} } catch(e){}
