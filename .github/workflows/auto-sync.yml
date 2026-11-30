@@ -93,6 +93,21 @@ jobs:
           sed -i "s/$OLD_NAME/$NEW_NAME/g" static/index.html
           echo "bundle 重命名: $OLD_NAME -> $NEW_NAME"
           grep -o 'app.bundle[^"]*\.js' static/index.html
+          # 关键：改写 zip 内 plugin.json 的 version/updateUrl/download_url，
+          # 让宿主「检测更新」指向本 fork 而不是失效的上游地址。
+          TAG="${{ steps.up.outputs.tag }}"
+          CUSTOM="$TAG-sub"
+          node - "$CUSTOM" <<'NODE'
+          const fs=require('fs');
+          const ver=process.argv[2];
+          const pj=JSON.parse(fs.readFileSync('plugin.json','utf8'));
+          pj.version=ver;
+          pj.description=(pj.description||'')+'（订阅增强版：聚合音源定时自动更新）';
+          pj.updateUrl=`https://raw.githubusercontent.com/${process.env.FORK}/main/plugin.json`;
+          pj.download_url=`https://github.com/${process.env.FORK}/releases/download/${ver}/lxmusic.jsplugin.zip`;
+          fs.writeFileSync('plugin.json',JSON.stringify(pj,null,2)+'\n');
+          console.log('zip内 plugin.json 已改写: version='+ver+' updateUrl='+pj.updateUrl);
+          NODE
           node "$GITHUB_WORKSPACE/scripts/repack.js" .
           cd ..
           # 重新打包为定制版 zip
