@@ -137,12 +137,22 @@ Us.mount("#app");
     }
     return next();
   }
+  var LOCAL_SOURCE = "/api/v1/jsplugin/lxmusicplus/source/aggregate.js";
+  function fetchText(u){
+    // 先试用户填的地址；失败则回退到插件内置的同源副本（不受网络/CORS影响）
+    return fetch(u).then(function(r){
+      if(!r.ok) throw new Error("HTTP "+r.status);
+      return r.text();
+    }).catch(function(){
+      return fetch(LOCAL_SOURCE).then(function(r){
+        if(!r.ok) throw new Error("内置源读取失败");
+        return r.text();
+      });
+    });
+  }
   function importJsAuto(u){
     // 单个 .js：下载文本，若是聚合脚本则展开成多条，否则作为单条导入
-    return fetch(u).then(function(r){
-      if(!r.ok) throw new Error("下载失败: HTTP "+r.status);
-      return r.text();
-    }).then(function(text){
+    return fetchText(u).then(function(text){
       var parts=splitAggregate(text);
       if(parts.length>1){ return uploadScripts(parts); }
       // 非聚合：按原方式让后端按 URL 导入（保留 rawUrl）

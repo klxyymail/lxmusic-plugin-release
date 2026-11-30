@@ -85,6 +85,11 @@ jobs:
         run: |
           cd build
           unzip -o *.jsplugin.zip -d unpacked
+          # 内置一份聚合音源到插件静态目录：前端 fetch 外部URL常因网络/CORS失败，
+          # 失败时回退读取这个同源副本，保证订阅展开一定能工作。
+          mkdir -p unpacked/static/source
+          curl -fsSL "https://raw.githubusercontent.com/klxyymail/lx-music-source/main/aggregate.js" \
+            -o unpacked/static/source/aggregate.js || echo "WARN: 内置音源下载失败"
           cd unpacked
           BUNDLE=$(find static/js -name "app.bundle.*.js" | head -1)
           if [ -z "$BUNDLE" ]; then echo "找不到前端 bundle"; exit 1; fi
