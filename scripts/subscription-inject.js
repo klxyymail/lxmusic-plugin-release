@@ -1,5 +1,5 @@
 // subscription-inject.js
-// 把「音源订阅地址 + 定时自动更新」功能注入 songloft 洛雪插件前端 bundle。
+// 把「音源订阅 + 聚合脚本自动展开 + 定时更新」功能注入 songloft 洛雪插件前端。
 // 上游更新后，Actions 下载新 zip，用本脚本注入即可重新生成定制版。
 // 稳定注入点：bundle 末尾的 `Us.mount("#app");`（上游各版本均有）。
 
@@ -23,48 +23,121 @@ Us.mount("#app");
 (function(){
   var KEY = "lxm_source_subscription";
   var API = "/api/v1/jsplugin/lxmusic/api";
-  var DEF_INTERVAL = 30; // 分钟
+  var DEF_INTERVAL = 30;
   function token(){
     try { var r=localStorage.getItem("songloft-auth"); if(r){var t=JSON.parse(r).accessToken||""; if(t)return t;} } catch(e){}
     try { return new URLSearchParams(location.search).get("access_token")||""; } catch(e){}
     return "";
   }
-  function api(p, opts){
+  function apiJson(p, opts){
     var sep = p.indexOf("?")>=0 ? "&" : "?";
-    return fetch(p+sep+"access_token="+encodeURIComponent(token()), Object.assign({headers:{"Content-Type":"application/json"}},opts||{}))
-      .then(function(r){return r.json();});
+    return fetch(p+sep+"access_token="+encodeURIComponent(token()), Object.assign({headers:{"Content-Type":"application/json"}},opts||{})).then(function(r){return r.json();});
   }
   function load(){ try{ return JSON.parse(localStorage.getItem(KEY)||"{}"); }catch(e){ return {}; } }
   function save(cfg){ localStorage.setItem(KEY, JSON.stringify(cfg)); }
   function fmt(t){ try{ return new Date(t).toLocaleString(); }catch(e){ return "-"; } }
+  function toast(msg){
+    var t=document.createElement("div");
+    t.textContent=msg;
+    t.style.cssText="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:rgba(20,20,20,.92);color:#fff;padding:10px 18px;border-radius:8px;font-size:13px;z-index:2147483647;box-shadow:0 4px 18px rgba(0,0,0,.3);";
+    document.body.appendChild(t); setTimeout(function(){ t.remove(); },2600);
+  }
 
   var cfg = load();
   var url = cfg.url || "";
   var interval = Number(cfg.interval)||DEF_INTERVAL;
   var timer = null;
 
+  // 从聚合脚本文本里拆出每个子源的 init 函数体 -> 独立 .js 脚本
+  function splitAggregate(text){
+    var out=[];
+    var re=/\{\s*\n\s*id:\s*"([a-z0-9]+)",\s*\n\s*name:\s*"([^"]+)",/g;
+    var m, starts=[];
+    while((m=re.exec(text))!==null){ starts.push({id:m[1],name:m[2],pos:re.lastIndex}); }
+    if(starts.length===0) return out;
+    var marker="init: function (globalThis, lx, console) {";
+    starts.forEach(function(s){
+      var i=text.indexOf(marker,s.pos);
+      if(i<0) return;
+      var bodyStart=i+marker.length, depth=1, j=bodyStart;
+      var inStr=null,esc=false,inLine=false,inBlock=false;
+      while(j<text.length && depth>0){
+        var c=text.charAt(j),n=text.charAt(j+1);
+        if(inLine){ if(c==="\n")inLine=false; j++; continue; }
+        if(inBlock){ if(c==="*"&&n==="/"){inBlock=false;j+=2;continue;} j++; continue; }
+        if(inStr){ if(esc){esc=false;j++;continue;} if(c==="\\"){esc=true;j++;continue;} if(c===inStr)inStr=null; j++; continue; }
+        if(c==="/"&&n==="/"){inLine=true;j+=2;continue;}
+        if(c==="/"&&n==="*"){inBlock=true;j+=2;continue;}
+        if(c==="\""||c==="'"||c==="\`"){inStr=c;j++;continue;}
+        if(c==="{")depth++; else if(c==="}")depth--;
+        j++;
+      }
+      if(depth===0){
+        var body=text.slice(bodyStart,j-1).trim();
+        if(body){
+          // 避免 @name 重名导致后端同名覆盖：重名时追加 id 后缀
+          var nm=(body.match(/@name\s+([^\n\r*]+)/)||[])[1];
+          if(nm){
+            var clean=nm.trim();
+            var dup=out.some(function(o){return o.srcName===clean;});
+            if(dup){
+              body=body.replace(/@name\s+[^\n\r*]+/, "@name "+clean+"-"+s.id.slice(0,6));
+            }
+            out.push({filename:s.id+".js", content:body, srcName:clean});
+          } else {
+            out.push({filename:s.id+".js", content:body, srcName:s.name});
+          }
+        }
+      }
+    });
+    return out;
+  }
+  function uploadScripts(scripts){
+    // 逐个上传（后端 importFromJS 同名覆盖，不会堆积）
+    var i=0, results=[];
+    function next(){
+      if(i>=scripts.length) return Promise.resolve({code:0,msg:"导入 "+results.length+" 条",count:results.length,results:results});
+      var s=scripts[i++];
+      var fd=new FormData();
+      fd.append("file", new Blob([s.content],{type:"application/javascript"}), s.filename);
+      var sep=(API+"/sources/import").indexOf("?")>=0?"&":"?";
+      return fetch(API+"/sources/import"+sep+"access_token="+encodeURIComponent(token()),{method:"POST",body:fd})
+        .then(function(r){return r.json();})
+        .then(function(r){ results.push({name:s.filename,ok:!!(r&&r.code===0),msg:r&&r.msg}); return next(); })
+        .catch(function(e){ results.push({name:s.filename,ok:false,msg:String(e&&e.message||e)}); return next(); });
+    }
+    return next();
+  }
+  function importJsAuto(u){
+    // 单个 .js：下载文本，若是聚合脚本则展开成多条，否则作为单条导入
+    return fetch(u).then(function(r){
+      if(!r.ok) throw new Error("下载失败: HTTP "+r.status);
+      return r.text();
+    }).then(function(text){
+      var parts=splitAggregate(text);
+      if(parts.length>1){ return uploadScripts(parts); }
+      // 非聚合：按原方式让后端按 URL 导入（保留 rawUrl）
+      return apiJson(API+"/sources/import-url",{method:"POST",body:JSON.stringify({url:u})});
+    });
+  }
   function isZip(u){ return /\.zip(\?|$)/i.test(u||""); }
   function importZip(u){
-    // 下载 zip 二进制，用 multipart 上传到 /sources/import（后端按文件名逐个导入 .js，同名覆盖）
-    return fetch(u).then(function(r){
-      if(!r.ok) throw new Error("下载 zip 失败: HTTP "+r.status);
-      return r.blob();
-    }).then(function(blob){
-      var fd=new FormData();
-      fd.append("file", blob, "sources.zip");
-      var sep = (API+"/sources/import").indexOf("?")>=0 ? "&" : "?";
-      return fetch(API+"/sources/import"+sep+"access_token="+encodeURIComponent(token()),{method:"POST",body:fd})
-        .then(function(r){return r.json();});
-    });
+    return fetch(u).then(function(r){ if(!r.ok) throw new Error("下载 zip 失败: HTTP "+r.status); return r.blob(); })
+      .then(function(blob){
+        var fd=new FormData(); fd.append("file", blob, "sources.zip");
+        var sep=(API+"/sources/import").indexOf("?")>=0?"&":"?";
+        return fetch(API+"/sources/import"+sep+"access_token="+encodeURIComponent(token()),{method:"POST",body:fd}).then(function(r){return r.json();});
+      });
   }
   function doUpdate(silent){
     if(!url){ if(!silent) toast("请先填写订阅地址"); return Promise.resolve(); }
-    var p = isZip(url) ? importZip(url) : api(API+"/sources/import-url",{method:"POST",body:JSON.stringify({url:url})});
+    var p = isZip(url) ? importZip(url) : importJsAuto(url);
     return p.then(function(r){
         var ok = r && r.code===0;
-        cfg.last = Date.now(); cfg.lastOk = ok; cfg.lastMsg = ok?"成功":((r&&r.msg)||"失败");
+        var detail = (r&&r.count) ? ("，共 "+r.count+" 条") : "";
+        cfg.last = Date.now(); cfg.lastOk = ok; cfg.lastMsg = (ok?"成功"+detail:((r&&r.msg)||"失败"));
         save(cfg); render();
-        if(!silent) toast(ok?(isZip(url)?"订阅源已更新(批量)":"订阅源已更新"):"更新失败: "+cfg.lastMsg);
+        if(!silent) toast(ok?("订阅源已更新"+detail):("更新失败: "+cfg.lastMsg));
       })
       .catch(function(e){ cfg.last=Date.now(); cfg.lastOk=false; cfg.lastMsg=String(e&&e.message||e); save(cfg); render(); if(!silent) toast("更新失败: "+cfg.lastMsg); });
   }
@@ -72,66 +145,60 @@ Us.mount("#app");
     if(timer) clearInterval(timer);
     if(url && interval>0){ timer = setInterval(function(){ doUpdate(true); }, interval*60*1000); }
   }
-  function toast(msg){
-    var t=document.createElement("div");
-    t.textContent=msg;
-    t.style.cssText="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:rgba(20,20,20,.92);color:#fff;padding:10px 18px;border-radius:8px;font-size:13px;z-index:2147483647;box-shadow:0 4px 18px rgba(0,0,0,.3);";
-    document.body.appendChild(t); setTimeout(function(){ t.remove(); },2600);
+
+  // === UI：注入到设置页「自定义源」区块内 ===
+  function makeCard(){
+    var card=document.createElement("div");
+    card.id="lxm-subscription-box";
+    card.style.cssText="margin:12px 0;padding:12px;border:1px solid #e0e0e0;border-radius:10px;background:rgba(127,127,127,.04);font-size:12px;";
+    card.innerHTML =
+      '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">'+
+        '<strong style="font-size:13px;">📡 音源订阅 <span style="font-size:10px;opacity:.6;">自动更新聚合源内全部音源</span></strong>'+
+      '</div>'+
+      '<div class="lxm-sub-status" style="opacity:.65;margin-bottom:8px;word-break:break-all;"></div>'+
+      '<input class="lxm-sub-url" type="text" placeholder="粘贴聚合音源 .js 订阅地址（会自动展开全部音源）" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #bbb;border-radius:6px;font-size:12px;margin-bottom:6px;background:transparent;color:inherit;" />'+
+      '<div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">'+
+        '<span>每</span><input class="lxm-sub-interval" type="number" min="1" style="width:56px;padding:4px 6px;border:1px solid #bbb;border-radius:6px;background:transparent;color:inherit;" /><span>分钟自动更新</span>'+
+      '</div>'+
+      '<div style="display:flex;gap:6px;">'+
+        '<button class="lxm-sub-save" style="padding:6px 14px;border:0;border-radius:6px;background:#1677ff;color:#fff;cursor:pointer;">保存</button>'+
+        '<button class="lxm-sub-now" style="padding:6px 14px;border:0;border-radius:6px;background:rgba(127,127,127,.18);color:inherit;cursor:pointer;">立即更新</button>'+
+      '</div>';
+    card.querySelector(".lxm-sub-url").value=url;
+    card.querySelector(".lxm-sub-interval").value=interval;
+    card.querySelector(".lxm-sub-save").onclick=function(){
+      url=card.querySelector(".lxm-sub-url").value.trim();
+      interval=Number(card.querySelector(".lxm-sub-interval").value)||DEF_INTERVAL;
+      cfg.url=url; cfg.interval=interval; save(cfg); schedule(); render();
+      toast(url?("已保存，将每 "+interval+" 分钟自动更新"):"已清空订阅地址");
+      if(url) doUpdate(true);
+    };
+    card.querySelector(".lxm-sub-now").onclick=function(){ doUpdate(false); };
+    return card;
+  }
+  function mountIntoSettings(){
+    if(document.getElementById("lxm-subscription-box")) return;
+    var section=document.querySelector(".lxm-source-section");
+    if(!section) return;
+    section.appendChild(makeCard());
+    render();
   }
   function render(){
     var box=document.getElementById("lxm-subscription-box");
     if(!box) return;
     var st = url ? ("上次更新: "+fmt(cfg.last)+" ("+(cfg.lastOk?"成功":cfg.lastMsg)+")") : "未配置订阅地址";
-    box.querySelector(".lxm-sub-status").textContent=st;
-  }
-  function buildUI(){
-    if(document.getElementById("lxm-subscription-box")) return;
-    var box=document.createElement("div");
-    box.id="lxm-subscription-box";
-    box.style.cssText="position:fixed;right:12px;top:12px;z-index:2147483000;background:rgba(255,255,255,.98);color:#222;border:2px solid #1677ff;border-radius:10px;padding:10px 12px;font-size:12px;width:280px;box-shadow:0 4px 18px rgba(0,0,0,.28);font-family:inherit;";
-    box.innerHTML =
-      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">'+
-        '<strong style="font-size:13px;">📡 音源订阅 <span style="font-size:10px;color:#1677ff;">增强版</span></strong>'+
-        '<span id="lxm-sub-toggle" style="cursor:pointer;color:#666;font-size:16px;line-height:1;">−</span>'+
-      '</div>'+
-      '<div id="lxm-sub-body">'+
-        '<div class="lxm-sub-status" style="color:#666;margin-bottom:6px;word-break:break-all;"></div>'+
-        '<input id="lxm-sub-url" type="text" placeholder="订阅地址: 单个.js 或 批量.zip" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #ccc;border-radius:6px;font-size:12px;margin-bottom:6px;" />'+
-        '<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">'+
-          '<span>每</span><input id="lxm-sub-interval" type="number" min="1" style="width:56px;padding:4px 6px;border:1px solid #ccc;border-radius:6px;" /><span>分钟更新</span>'+
-        '</div>'+
-        '<div style="display:flex;gap:6px;">'+
-          '<button id="lxm-sub-save" style="flex:1;padding:6px;border:0;border-radius:6px;background:#1677ff;color:#fff;cursor:pointer;">保存</button>'+
-          '<button id="lxm-sub-now" style="flex:1;padding:6px;border:0;border-radius:6px;background:#eee;color:#333;cursor:pointer;">立即更新</button>'+
-        '</div>'+
-      '</div>';
-    document.body.appendChild(box);
-    box.querySelector("#lxm-sub-url").value = url;
-    box.querySelector("#lxm-sub-interval").value = interval;
-    var body = box.querySelector("#lxm-sub-body");
-    box.querySelector("#lxm-sub-toggle").onclick = function(){
-      var hide = body.style.display !== "none";
-      body.style.display = hide ? "none" : "block";
-      this.textContent = hide ? "+" : "−";
-    };
-    box.querySelector("#lxm-sub-save").onclick = function(){
-      url = box.querySelector("#lxm-sub-url").value.trim();
-      interval = Number(box.querySelector("#lxm-sub-interval").value)||DEF_INTERVAL;
-      cfg.url=url; cfg.interval=interval; save(cfg); schedule(); render();
-      toast(url ? "已保存，将每 "+interval+" 分钟自动更新" : "已清空订阅地址");
-      if(url) doUpdate(true);
-    };
-    box.querySelector("#lxm-sub-now").onclick = function(){ doUpdate(false); };
-    render();
+    var s=box.querySelector(".lxm-sub-status"); if(s) s.textContent=st;
   }
   function boot(){
-    // 等 DOM 就绪后挂载 UI 并启动定时器
-    var n=0;
+    // 监听 DOM，等到设置页的「自定义源」区块出现后插入卡片
+    var tries=0;
     var iv=setInterval(function(){
-      n++;
-      if(document.body){ clearInterval(iv); buildUI(); schedule(); if(url) doUpdate(true); }
-      else if(n>50){ clearInterval(iv); }
+      tries++;
+      mountIntoSettings();
+      if(tries>600) clearInterval(iv); // 兜底：最多监听 60 秒
     },100);
+    schedule();
+    if(url) doUpdate(true);
   }
   if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",boot); else boot();
 })();`;
