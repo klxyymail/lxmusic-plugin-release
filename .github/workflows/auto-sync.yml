@@ -83,7 +83,16 @@ jobs:
           cd unpacked
           BUNDLE=$(find static/js -name "app.bundle.*.js" | head -1)
           if [ -z "$BUNDLE" ]; then echo "找不到前端 bundle"; exit 1; fi
+          # 注入订阅功能
           node "$GITHUB_WORKSPACE/scripts/subscription-inject.js" "$BUNDLE"
+          # 关键：重命名 bundle（加 -sub 后缀）并改写 index.html 引用。
+          # 文件名变了才能强制客户端缓存失效，避免加载旧的无功能 bundle。
+          OLD_NAME=$(basename "$BUNDLE")
+          NEW_NAME="${OLD_NAME%.js}-sub.js"
+          mv "$BUNDLE" "static/js/$NEW_NAME"
+          sed -i "s/$OLD_NAME/$NEW_NAME/g" static/index.html
+          echo "bundle 重命名: $OLD_NAME -> $NEW_NAME"
+          grep -o 'app.bundle[^"]*\.js' static/index.html
           node "$GITHUB_WORKSPACE/scripts/repack.js" .
           cd ..
           # 重新打包为定制版 zip

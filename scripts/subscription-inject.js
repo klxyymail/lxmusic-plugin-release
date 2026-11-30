@@ -74,10 +74,10 @@ Us.mount("#app");
     if(document.getElementById("lxm-subscription-box")) return;
     var box=document.createElement("div");
     box.id="lxm-subscription-box";
-    box.style.cssText="position:fixed;right:12px;bottom:12px;z-index:2147483000;background:rgba(255,255,255,.97);color:#222;border:1px solid #ddd;border-radius:10px;padding:10px 12px;font-size:12px;width:260px;box-shadow:0 4px 18px rgba(0,0,0,.18);font-family:inherit;";
+    box.style.cssText="position:fixed;right:12px;top:12px;z-index:2147483000;background:rgba(255,255,255,.98);color:#222;border:2px solid #1677ff;border-radius:10px;padding:10px 12px;font-size:12px;width:280px;box-shadow:0 4px 18px rgba(0,0,0,.28);font-family:inherit;";
     box.innerHTML =
       '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">'+
-        '<strong style="font-size:13px;">音源订阅</strong>'+
+        '<strong style="font-size:13px;">📡 音源订阅 <span style="font-size:10px;color:#1677ff;">增强版</span></strong>'+
         '<span id="lxm-sub-toggle" style="cursor:pointer;color:#666;font-size:16px;line-height:1;">−</span>'+
       '</div>'+
       '<div id="lxm-sub-body">'+
