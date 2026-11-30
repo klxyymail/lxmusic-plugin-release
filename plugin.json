@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/songloft-org/plugin-toolchain/main/schemas/plugin.schema.json",
   "name": "洛雪音源 Pro",
-  "version": "3.8.0-sub5",
+  "version": "3.8.0-sub6",
   "description": "洛雪音源 - 多平台音乐搜索、歌单管理、音源管理（订阅增强版：19音源展开+设置页集成+定时更新）",
   "author": "LX Team",
   "homepage": "",
@@ -21,7 +21,7 @@
     "inter-plugin"
   ],
   "updateUrl": "https://raw.githubusercontent.com/klxyymail/lxmusic-plugin-release/main/plugin.json",
-  "download_url": "https://github.com/klxyymail/lxmusic-plugin-release/releases/download/3.8.0-sub5/lxmusicplus.jsplugin.zip",
+  "download_url": "https://github.com/klxyymail/lxmusic-plugin-release/releases/download/3.8.0-sub6/lxmusicplus.jsplugin.zip",
   "entryHash": "04279b96b3398da4157d1a095e0d938fe97d35c34ec3628a842d69df7bfe714f",
-  "zipHash": "b375bfbb342dfeba64422b559b04d98cb0ae4e2b02eaa93a531abbea849363d0"
+  "zipHash": "9a8e03466aee663a4e25a8361244b56eda4160fdae006d6a28b73d47ed38c04e"
 }
