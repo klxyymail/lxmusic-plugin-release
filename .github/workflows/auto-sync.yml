@@ -90,6 +90,10 @@ jobs:
           mkdir -p unpacked/static/source
           curl -fsSL "https://raw.githubusercontent.com/klxyymail/lx-music-source/main/aggregate.js" \
             -o unpacked/static/source/aggregate.js || echo "WARN: 内置音源下载失败"
+          # 生成内嵌音源脚本：构建时把聚合源拆成19个子源写成 JS 常量，
+          # 前端直接读取，完全不依赖 fetch（彻底绕开网络/CORS失败）。
+          node "$GITHUB_WORKSPACE/scripts/make-builtin.js" \
+            unpacked/static/source/aggregate.js unpacked/static/js/builtin.js
           cd unpacked
           BUNDLE=$(find static/js -name "app.bundle.*.js" | head -1)
           if [ -z "$BUNDLE" ]; then echo "找不到前端 bundle"; exit 1; fi
@@ -106,8 +110,10 @@ jobs:
           NEW_NAME="${OLD_NAME%.js}-sub.js"
           mv "$BUNDLE" "static/js/$NEW_NAME"
           sed -i "s/$OLD_NAME/$NEW_NAME/g" static/index.html
-          echo "bundle 重命名: $OLD_NAME -> $NEW_NAME"
-          grep -o 'app.bundle[^"]*\.js' static/index.html
+          # 在主 bundle 之前加载内嵌音源脚本（定义 window.__LXM_BUILTIN_PARTS__）
+          sed -i "s|<script src=\"static/js/$NEW_NAME\"></script>|<script src=\"static/js/builtin.js\"></script><script src=\"static/js/$NEW_NAME\"></script>|" static/index.html
+          echo "index.html script 标签:"
+          grep -o '<script src="static/js/[^"]*"></script>' static/index.html
           # 关键：改写 zip 内 plugin.json 的 version/updateUrl/download_url，
           # 让宿主「检测更新」指向本 fork 而不是失效的上游地址。
           CUSTOM="${{ steps.up.outputs.custom }}"

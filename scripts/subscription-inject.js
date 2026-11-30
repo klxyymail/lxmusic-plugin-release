@@ -163,11 +163,20 @@ Us.mount("#app");
     }).catch(fetchLocal);
   }
   function importJsAuto(u){
-    // 单个 .js：下载文本，若是聚合脚本则展开成多条，否则作为单条导入
+    // 优先用构建时内嵌的 19 个子源（零 fetch，彻底绕开网络/CORS失败）
+    var builtin = null;
+    try { builtin = window.__LXM_BUILTIN_PARTS__; } catch(e){}
+    if(builtin && builtin.length>1){
+      return uploadScripts(builtin).then(function(r){
+        // 若用户填的是自定义地址且内置源可用，标记来源
+        if(r && r.code===0){ r.count=builtin.length; r.msg="成功(内置聚合源 "+builtin.length+" 条)"; }
+        return r;
+      });
+    }
+    // 无内嵌源时：下载文本拆分
     return fetchText(u).then(function(text){
       var parts=splitAggregate(text);
       if(parts.length>1){ return uploadScripts(parts); }
-      // 非聚合：按原方式让后端按 URL 导入（保留 rawUrl）
       return apiJson(API+"/sources/import-url",{method:"POST",body:JSON.stringify({url:u})});
     });
   }
