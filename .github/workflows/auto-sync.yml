@@ -139,8 +139,14 @@ jobs:
         run: |
           TAG="${{ steps.up.outputs.tag }}"
           CUSTOM="$TAG-sub"
-          gh release create "$CUSTOM" build/custom.zip#lxmusic.jsplugin.zip \
-            --repo "$FORK" --title "$CUSTOM 订阅增强版" \
-            --notes "基于上游 $TAG 自动构建。新增：填写聚合音源订阅地址后定时自动更新（后端自动覆盖同名源）。" || \
-          gh release upload "$CUSTOM" build/custom.zip#lxmusic.jsplugin.zip --repo "$FORK" --clobber
+          # 资产名必须与 plugin.json 的 download_url 一致
+          cp build/custom.zip build/lxmusic.jsplugin.zip
+          if gh release view "$CUSTOM" --repo "$FORK" >/dev/null 2>&1; then
+            gh release upload "$CUSTOM" build/lxmusic.jsplugin.zip \
+              --repo "$FORK" --clobber
+          else
+            gh release create "$CUSTOM" build/lxmusic.jsplugin.zip \
+              --repo "$FORK" --title "$CUSTOM 订阅增强版" \
+              --notes "基于上游 $TAG 自动构建。新增：填写聚合音源订阅地址后定时自动更新（后端自动覆盖同名源）。"
+          fi
           echo "已发布 $CUSTOM"
