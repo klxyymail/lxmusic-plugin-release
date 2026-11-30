@@ -48,9 +48,38 @@ Us.mount("#app");
   var interval = Number(cfg.interval)||DEF_INTERVAL;
   var timer = null;
 
-  // 从聚合脚本文本里拆出每个子源的 init 函数体 -> 独立 .js 脚本
+  // 从聚合脚本文本里拆出每个子源 -> 独立 .js 脚本
   function splitAggregate(text){
     var out=[];
+    // 格式A：新版 JSON 数组  const EMBEDDED = [{"id":..,"name":..,"code":"..."},...]
+    var em=text.match(/const EMBEDDED\s*=\s*(\[)/);
+    if(em){
+      var st=text.indexOf("[",em.index), depth=0, inStr=false, esc=false, en=-1;
+      for(var k=st;k<text.length;k++){
+        var ch=text.charAt(k);
+        if(inStr){ if(esc){esc=false;continue;} if(ch==="\\"){esc=true;continue;} if(ch==="\"")inStr=false; continue; }
+        if(ch==="\""){inStr=true;continue;}
+        if(ch==="[")depth++; else if(ch==="]"){depth--; if(depth===0){en=k;break;}}
+      }
+      if(en>st){
+        try{
+          var arr=JSON.parse(text.slice(st,en+1));
+          var seen={};
+          arr.forEach(function(x){
+            if(!x||!x.code) return;
+            var nm=(x.code.match(/@name\s+([^\n\r*]+)/)||[])[1]||x.name||"source";
+            nm=nm.trim();
+            var finalName=nm;
+            if(seen[nm]) finalName=nm+"-"+String(x.id||"").slice(0,6);
+            seen[nm]=(seen[nm]||0)+1;
+            var body=x.code.replace(/@name\s+[^\n\r*]+/, "@name "+finalName);
+            out.push({filename:(x.id||("s"+out.length))+".js", content:body, srcName:nm});
+          });
+          if(out.length) return out;
+        }catch(e){ /* 解析失败则回退到格式B */ }
+      }
+    }
+    // 格式B：旧版静态内联  {id:"...", name:"...", init: function(...){...}}
     var re=/\{\s*\n\s*id:\s*"([a-z0-9]+)",\s*\n\s*name:\s*"([^"]+)",/g;
     var m, starts=[];
     while((m=re.exec(text))!==null){ starts.push({id:m[1],name:m[2],pos:re.lastIndex}); }
